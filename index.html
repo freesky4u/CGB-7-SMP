@@ -147,7 +147,7 @@
 <div class="section-title"><h2>Доказательства работы</h2><button class="btn small" type="button" id="employeeClear">Очистить ссылки</button></div>
 <div class="employee-rank-badge"><span>Повышение</span><strong id="employeeTransition">Выберите текущую должность в «Мои данные»</strong></div>
 <p class="field-note" id="employeeConfigStatus" style="margin-bottom:8px"></p>
-<p class="field-note" style="margin-bottom:11px">Для каждого обязательного критерия вставьте ссылку или несколько ссылок через запятую либо с новой строки. Сайт составляет текст, но не проверяет содержание доказательств.</p>
+<p class="field-note" style="margin-bottom:11px">Для каждого обязательного критерия вставьте ссылки через пробел, запятую, с новой строки или слитно. В отчёте каждая ссылка будет с новой строки. Сайт составляет текст, но не проверяет содержание доказательств.</p>
 <div id="employeeCriteria" class="criterion-list"></div>
 <div class="actions"><button type="button" class="btn primary grow" id="employeeGenerate" disabled>Сформировать отчёт</button></div>
 </section>
@@ -422,7 +422,7 @@ function genitiveSurname(n,female){
  if(/й$/iu.test(n))return n.slice(0,-1)+"я";return n;
 }
 function suggestFrom(fio){let parts=cleanName(fio).split(" ");if(parts.length<2)return "";let female=/на$/iu.test(parts[2]||"")||/а$|я$/iu.test(parts[1])&&!/ович|евич|ич$/iu.test(parts[2]||"");return genitiveFirst(parts[1],female)+" "+genitiveSurname(parts[0],female)}
-function proofLinks(s){const value=String(s||"").trim();if(!value)return {links:[],invalid:false};const pieces=value.split(/[\s,;]+/).filter(Boolean).map(s=>s.replace(/^<+|>+$/g,""));const links=pieces.map(safeUrl).filter(Boolean);return {links:[...new Set(links)],invalid:links.length!==pieces.length}}
+function proofLinks(s){const value=String(s||"").trim();if(!value)return {links:[],invalid:false};const pieces=value.replace(/https?:\/\//gi,m=>"\n"+m).split(/[\s,;<>]+/).filter(Boolean);const links=pieces.map(safeUrl).filter(Boolean);return {links:[...new Set(links)],invalid:links.length!==pieces.length}}
 function composeReport(data,config,proofs,date){
  const errors=[],rank=Number(data.rank),position=roleList[rank];
  if(data.rank===""||!position||rank>=roleList.length-1||rank<0||!Number.isInteger(rank))return {text:"",errors:["Выберите должность, для которой предусмотрено повышение"]};
@@ -432,8 +432,8 @@ function composeReport(data,config,proofs,date){
  if(!stat)errors.push("Укажите свой статик");
  if(!mention)errors.push("Укажите свой Discord-ID");
  const criteria=activeCriteria(config,rank);if(!criteria.length)errors.push("Для этой ступени нет включённых критериев");
- const lines=criteria.map(c=>{const proof=proofLinks(proofs[c.key]);if(!proof.links.length)errors.push("Нет доказательств: "+c.label);if(proof.invalid)errors.push("Проверьте ссылку: "+c.label);return c.label+": "+(proof.links.length?proof.links.join(", "):"[ссылка не указана]")});
- return {text:["Заведующему отделением Скорой медицинской помощи Портнову Константину Олеговичу","От "+[from||"[имя фамилия]",stat||"[статик]"].join(" ")+" // "+(mention||"[Discord-тег]"),"ЗАЯВЛЕНИЕ:","Я, "+(fio||"[ФИО]")+", являюсь "+position.role+", предоставляю доказательства проделанной работы: ","","Обязательные условия по пунктам",...lines,"Дата: "+date,"Подпись: "+(fio.split(" ")[0]||"[фамилия]"),"<@&1367600836179529829>","<@&1367600842009739385>"].join("\n"),errors};
+ const lines=criteria.map(c=>{const proof=proofLinks(proofs[c.key]);if(!proof.links.length)errors.push("Нет доказательств: "+c.label);if(proof.invalid)errors.push("Проверьте ссылку: "+c.label);return c.label+":\n"+(proof.links.length?proof.links.join("\n"):"[ссылка не указана]")});
+ return {text:["Заведующему отделением Скорой медицинской помощи Портнову Константину Олеговичу","От "+[from||"[имя фамилия]",stat||"[статик]"].join(" ")+" // "+(mention||"[Discord-тег]"),"ЗАЯВЛЕНИЕ:","Я, "+(fio||"[ФИО]")+", являюсь "+position.role+", предоставляю доказательства проделанной работы на получение очередной должности ["+roleList[rank+1].name+"]","","Обязательные условия по пунктам",lines.join("\n\n"),"Дата: "+date,"Подпись: "+(fio.split(" ")[0]||"[фамилия]"),"<@&1367600836179529829>","<@&1367600842009739385>"].join("\n"),errors};
 }
 // UI
 let masterConfig=defaults(),publishedLoaded=false,publishedFailed=false,drafts={},activeRank="",employeeDirty=false,employeeErrors=[],employeeDate="",fromIsManual=false;
