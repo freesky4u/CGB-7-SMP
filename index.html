@@ -432,8 +432,8 @@ function composeReport(data,config,proofs,date){
  if(!stat)errors.push("Укажите свой статик");
  if(!mention)errors.push("Укажите свой Discord-ID");
  const criteria=activeCriteria(config,rank);if(!criteria.length)errors.push("Для этой ступени нет включённых критериев");
- const lines=criteria.map(c=>{const proof=proofLinks(proofs[c.key]);if(!proof.links.length)errors.push("Нет доказательств: "+c.label);if(proof.invalid)errors.push("Проверьте ссылку: "+c.label);return c.label+":\n"+(proof.links.length?proof.links.join("\n"):"[ссылка не указана]")});
- return {text:["Заведующему отделением Скорой медицинской помощи Портнову Константину Олеговичу","От "+[from||"[имя фамилия]",stat||"[статик]"].join(" ")+" // "+(mention||"[Discord-тег]"),"ЗАЯВЛЕНИЕ:","Я, "+(fio||"[ФИО]")+", являюсь "+position.role+", предоставляю доказательства проделанной работы на получение очередной должности ["+roleList[rank+1].name+"]","","Обязательные условия по пунктам",lines.join("\n\n"),"Дата: "+date,"Подпись: "+(fio.split(" ")[0]||"[фамилия]"),"<@&1367600836179529829>","<@&1367600842009739385>"].join("\n"),errors};
+ const lines=criteria.map(c=>{const proof=proofLinks(proofs[c.key]);if(!proof.links.length)errors.push("Нет доказательств: "+c.label);if(proof.invalid)errors.push("Проверьте ссылку: "+c.label);return c.label.replace(/\s+/g," ").trim()+":\n"+(proof.links.length?proof.links.join("\n"):"[ссылка не указана]")});
+ return {text:["Заведующему отделением Скорой медицинской помощи Портнову Константину Олеговичу","От "+[from||"[имя фамилия]",stat||"[статик]"].join(" ")+" // "+(mention||"[Discord-тег]"),"ЗАЯВЛЕНИЕ:","Я, "+(fio||"[ФИО]")+", являюсь "+position.role+", предоставляю доказательства проделанной работы на получение очередной должности "+roleList[rank+1].name,"","Обязательные условия по пунктам",...(lines.length?[lines.join("\n\n")]:[]),"","Дата: "+date,"Подпись: "+(fio.split(" ")[0]||"[фамилия]"),"<@&1367600836179529829>","<@&1367600842009739385>"].join("\n"),errors};
 }
 // UI
 let masterConfig=defaults(),publishedLoaded=false,publishedFailed=false,drafts={},activeRank="",employeeDirty=false,employeeErrors=[],employeeDate="",fromIsManual=false;
