@@ -1,0 +1,242 @@
+"use strict";
+(() => {
+const E=id=>document.getElementById(id);
+const ranks=window.staffRanks;
+const day=86400000;
+const mskDay=t=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(t));
+const promotedToday=(e,t=Date.now())=>!!e?.last_promotion_at&&mskDay(e.last_promotion_at)>=mskDay(t);
+function promotionNote(e,t=Date.now()){if(!e?.last_promotion_at)return "Дата последнего повышения не зафиксирована. Проверьте её в Discord.";return "Последнее повышение: "+format(e.last_promotion_at)+". "+(promotedToday(e,t)?"Сегодня уже повышался. Следующее повышение — с 00:00 следующего дня МСК.":"По дате последнего повышения ограничений на сегодня нет.");}
+const normalize=v=>String(v||"").trim().replace(/\s+/g," ");
+const normalizedName=v=>normalize(v).toLocaleLowerCase("ru").replace(/ё/g,"е");
+const stat=v=>{let s=normalize(v).replace(/[–—−]/g,"-").replace(/\s/g,"");return /^\d{6}$/.test(s)?s.slice(0,3)+"-"+s.slice(3):/^\d{3}-\d{3}$/.test(s)?s:""};
+const tag=v=>{let m=normalize(v).match(/^(?:<@!?(\d{15,22})>|@?(\d{15,22}))$/);return m?(m[1]||m[2]):""};
+const person=p=>({name:normalize(p.name),stat:stat(p.stat),tag:tag(p.tag),rank:p.rank!==""&&p.rank!==null&&p.rank!==undefined?Number(p.rank):-1});
+const validName=s=>/^[\p{L}]+(?:[-'][\p{L}]+)*(?: [\p{L}]+(?:[-'][\p{L}]+)*){1,3}$/u.test(s)&&s.length<=100;
+const rankOk=r=>Number.isInteger(r)&&r>=0&&r<ranks.length;
+const err=e=>{throw new Error(e)};
+const ident=(p,q)=>p.stat&&p.stat===q.stat||p.tag&&p.tag===q.tag;
+const isActive=(s,t=Date.now())=>!s.cancelled_at&&Date.parse(s.expires_at)>t;
+const count=(d,id,type,t=Date.now())=>d.sanctions.filter(s=>s.employee_id===id&&s.type===type&&isActive(s,t)).length;
+const dismissed=e=>!!e?.dismissed_at;
+function promotionBlock(d,e,t=Date.now()){
+ if(!e)return "";
+ if(dismissed(e))return "ПОВЫШЕНИЕ ЗАПРЕЩЕНО: сотрудник уволен. Восстановите его в составе.";
+ const active=d.sanctions.filter(s=>s.employee_id===e.id&&s.type==="reprimand"&&isActive(s,t));
+ if(!active.length)return "";
+ const until=Math.max(...active.map(s=>Date.parse(s.expires_at)));
+ return "⛔ ПОВЫШЕНИЕ ЗАПРЕЩЕНО! Действующих выговоров: "+active.length+". До снятия всех выговоров повышать нельзя. Срок действия последнего: до "+format(until)+".";
+}
+function blockForCheck(d,c,t=Date.now()){
+ if(c.match)return promotionBlock(d,c.match,t);
+ const matches=d.employees.filter(e=>(c.p.stat&&e.stat===c.p.stat)||(c.p.tag&&e.tag===c.p.tag)||(c.p.name&&normalizedName(e.name)===normalizedName(c.p.name)));
+ return matches.map(e=>promotionBlock(d,e,t)).find(Boolean)||"";
+}
+function assertPromotion(d,e,t=Date.now()){const block=promotionBlock(d,e,t);if(block)err(block)}
+
+function check(raw,employees) {
+ const p=person(raw), missing=[],conflicts=[], notes=[];
+ if(!validName(p.name))missing.push("Имя и фамилия");if(!p.stat)missing.push("Статик");if(!p.tag)missing.push("Discord-тег");if(!rankOk(p.rank))missing.push("Должность");
+ const byStat=p.stat?employees.find(e=>e.stat===p.stat):null,byTag=p.tag?employees.find(e=>e.tag===p.tag):null;
+ if(byStat&&byTag&&byStat.id!==byTag.id){conflicts.push("Статик и тег относятся к разным сотрудникам.");return {p,missing,conflicts,notes,match:null};}
+ const match=byStat||byTag||null;
+ if(match){if(dismissed(match))conflicts.push("Сотрудник уволен. Восстановление доступно редактору.");if(p.name&&normalizedName(p.name)!==normalizedName(match.name))conflicts.push("Имя и фамилия не совпадают: в составе "+match.name+".");if(p.stat&&p.stat!==match.stat)conflicts.push("Статик не совпадает с карточкой: "+match.stat+".");if(p.tag&&p.tag!==match.tag)conflicts.push("Discord-тег не совпадает с карточкой.");if(rankOk(p.rank)&&p.rank!==match.rank)conflicts.push("Должность в составе: "+ranks[match.rank]+".");}
+ else if(p.name&&employees.some(e=>normalizedName(e.name)===normalizedName(p.name)))conflicts.push("Такое имя уже есть, но статик и тег не совпадают. Проверьте личность.");
+ else if(!missing.length)notes.push("Сотрудника пока нет в составе. Редактор сможет создать заявку на добавление.");
+ return {p,missing,conflicts,notes,match};
+}
+const uuid=()=>globalThis.crypto?.randomUUID?.()||Date.now()+"-"+Math.random().toString(36).slice(2);
+const linkOk=s=>/^https:\/\/(?:www\.)?(?:discord(?:app)?\.com)\/channels\/\d+\/\d+\/\d+\/?$/i.test(s);
+function apply(d,action,a,role,now=Date.now(),id=uuid) {
+ const editor=role==="editor",stamp=new Date(now).toISOString();
+ if(!editor)err("Нет права на это действие.");
+ if(action==="submit"){
+  const c=check(a,d.employees),p=c.p;if(c.missing.length||c.conflicts.length)err([...c.missing.map(x=>"Укажите: "+x),...c.conflicts].join(" "));
+  const kind=a.kind==="hire"?"hire":"promotion";if(kind==="hire"&&c.match)err("Сотрудник уже есть в составе.");if(kind==="promotion")assertPromotion(d,c.match,now);
+  if(kind==="promotion"&&(p.rank<=0||!linkOk(a.link||"")))err("Укажите допустимую должность и ссылку на сообщение Discord.");
+  if(d.requests.some(q=>q.status==="pending"&&(ident(p,q)||kind==="promotion"&&q.link===a.link)))err("Такая заявка уже ожидает решения.");
+  if(kind==="promotion"&&d.requests.some(q=>q.status==="approved"&&q.link===a.link))err("Это заявление уже было утверждено.");
+  d.requests.unshift({...p,id:id(),employee_id:c.match?.id||null,kind,link:kind==="promotion"?a.link:"",target_rank:kind==="promotion"?p.rank-1:p.rank,when:["no","yes","unknown"].includes(a.when)?a.when:"unknown",created_at:stamp,status:"pending",decision_at:null,decision_reason:""});return;
+ }
+ if(!editor)err("Нет права на это действие.");
+ if(action==="decide"){
+  const q=d.requests.find(q=>q.id===a.id);if(!q||q.status!=="pending")err("Заявка уже обработана.");
+  if(!["approved","rejected"].includes(a.status))err("Недопустимое решение.");
+  if(a.status==="rejected"&&!normalize(a.reason))err("Укажите причину отказа.");
+  if(a.status==="approved"){
+   const c=check(q,d.employees);if(c.missing.length||c.conflicts.length)err("Данные изменились. Сначала проверьте заявку и состав.");
+   if(q.employee_id&&c.match?.id!==q.employee_id)err("Карточка сотрудника изменилась.");
+   if(q.kind==="hire"&&c.match)err("Сотрудник уже принят.");
+   if(q.kind==="promotion")assertPromotion(d,c.match,now);
+   if(q.kind==="promotion"&&promotedToday(c.match,now))err(promotionNote(c.match,now));
+   
+   if(q.kind==="promotion"&&q.when==="yes"&&mskDay(now)===mskDay(q.created_at))err("В запросе указано повышение после 00:00 МСК.");
+   if(c.match){c.match.rank=q.target_rank;if(q.kind==="promotion")c.match.last_promotion_at=stamp;q.employee_id=c.match.id;}
+   else{const e={id:id(),name:q.name,stat:q.stat,tag:q.tag,rank:q.target_rank,last_promotion_at:q.kind==="promotion"?stamp:null};d.employees.push(e);q.employee_id=e.id;}
+  }
+  q.status=a.status;q.decision_at=stamp;q.decision_reason=normalize(a.reason);return;
+ }
+ if(action==="edit"){
+  const e=d.employees.find(e=>e.id===a.id);if(!e||dismissed(e))err("Действующая карточка не найдена.");
+  const p=person(a);if(p.rank<e.rank)assertPromotion(d,e,now);const c=check(p,d.employees.filter(e=>e.id!==a.id));if(c.missing.length||c.conflicts.length||c.match)err("Проверьте данные: возможно дублирование сотрудника.");
+  if(d.requests.some(q=>q.status==="pending"&&q.employee_id===e.id))err("Сначала обработайте ожидающую заявку сотрудника.");
+  Object.assign(e,p);return;
+ }
+ if(action==="dismiss"){
+  const e=d.employees.find(e=>e.id===a.id);if(!e||dismissed(e))err("Сотрудник уже уволен или не найден.");
+  e.dismissed_at=stamp;e.last_dismissed_at=stamp;
+  for(const q of d.requests)if(q.status==="pending"&&(q.employee_id===e.id||(!q.employee_id&&ident(e,q)))){q.status="rejected";q.decision_at=stamp;q.decision_reason="Сотрудник уволен.";}
+  return;
+ }
+ if(action==="restore"){
+  const e=d.employees.find(e=>e.id===a.id);if(!dismissed(e))err("Сотрудник не находится в архиве.");e.dismissed_at=null;e.restored_at=stamp;return;
+ }
+ if(action==="sanction"){
+  if(!d.employees.some(e=>e.id===a.employee_id&&!dismissed(e))||!["warning","reprimand"].includes(a.type)||!normalize(a.reason))err("Укажите сотрудника, тип и причину.");
+  d.sanctions.unshift({id:id(),employee_id:a.employee_id,type:a.type,reason:normalize(a.reason).slice(0,500),issued_at:stamp,expires_at:new Date(now+7*day).toISOString(),cancelled_at:null});return;
+ }
+ if(action==="cancel_sanction"){
+  const s=d.sanctions.find(s=>s.id===a.id);if(!s||!isActive(s,now))err("Взыскание уже не действует.");s.cancelled_at=stamp;return;
+ }
+ err("Неизвестное действие.");
+}
+const repo="freesky4u/CGB-7-staff-public-test",filePath="/repos/"+repo+"/contents/staff.json";
+const empty=()=>({schema:1,mode:"test",revision:0,employees:[],requests:[],sanctions:[]});
+let role="",session=null,db=empty(),tab="",search="",busy=false,manual=false,dirty=false;
+function status(s,bad=false){E("staffStatus").textContent=s;E("staffStatus").className="status "+(bad?"warn":"ok")}
+function ds(s,bad=true){E("staffDialogStatus").textContent=s;E("staffDialogStatus").className="status "+(bad?"warn":"ok")}
+function parseDatabase(raw){
+ if(typeof raw!=="string"||raw.length>900000)err("Файл слишком большой.");
+ let d;try{d=JSON.parse(raw)}catch(_){err("Некорректный JSON.");}
+ if(!d||d.schema!==1||d.mode!=="test"||!Number.isSafeInteger(d.revision)||d.revision<0||!Array.isArray(d.employees)||!Array.isArray(d.requests)||!Array.isArray(d.sanctions))err("Нужен staff.json тестовой кадровой базы.");
+ const date=v=>typeof v==="string"&&Number.isFinite(Date.parse(v));
+ const validId=v=>typeof v==="string"&&v.length>0&&v.length<100;
+ const validPerson=p=>p&&validId(p.id)&&validName(p.name)&&!!stat(p.stat)&&stat(p.stat)===p.stat&&!!tag(p.tag)&&tag(p.tag)===p.tag&&rankOk(p.rank);
+ if(d.employees.some(p=>!validPerson(p)||(p.last_promotion_at!==null&&!date(p.last_promotion_at))||(p.dismissed_at!=null&&!date(p.dismissed_at))||(p.last_dismissed_at!=null&&!date(p.last_dismissed_at))||(p.restored_at!=null&&!date(p.restored_at))))err("Некорректные карточки сотрудников.");
+ if(new Set(d.employees.map(p=>p.id)).size!==d.employees.length||new Set(d.employees.map(p=>p.stat)).size!==d.employees.length||new Set(d.employees.map(p=>p.tag)).size!==d.employees.length)err("Дубликаты в составе.");
+ if(d.requests.some(q=>!validPerson(q)||!["hire","promotion"].includes(q.kind)||!["pending","approved","rejected"].includes(q.status)||!rankOk(q.target_rank)||q.target_rank!==(q.kind==="hire"?q.rank:q.rank-1)||!date(q.created_at)||(q.employee_id!==null&&!d.employees.some(p=>p.id===q.employee_id))||(q.kind==="promotion"&&!linkOk(q.link))||(q.status!=="pending"&&!date(q.decision_at))||typeof q.decision_reason!=="string"))err("Некорректные заявки.");
+ if(d.sanctions.some(x=>!x||!validId(x.id)||!d.employees.some(p=>p.id===x.employee_id)||!["warning","reprimand"].includes(x.type)||typeof x.reason!=="string"||!date(x.issued_at)||!date(x.expires_at)||Date.parse(x.expires_at)-Date.parse(x.issued_at)!==7*day||(x.cancelled_at!==null&&!date(x.cancelled_at))))err("Некорректные взыскания.");
+ if(new Set(d.requests.map(x=>x.id)).size!==d.requests.length||new Set(d.sanctions.map(x=>x.id)).size!==d.sanctions.length)err("Повторяющиеся идентификаторы.");
+ return d;
+}
+const utf8Encode=s=>{let bytes=new TextEncoder().encode(s),binary="";for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.slice(i,i+8192));return btoa(binary)};
+const utf8Decode=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,"")),c=>c.charCodeAt(0)));
+async function request(path,token,method="GET",data){
+ if(!token||!token.startsWith("github_pat_"))err("Требуется ограниченный fine-grained token.");
+ const response=await fetch("https://api.github.com"+path,{method,headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json",...(method==="PUT"?{"Content-Type":"application/json"}:{})},...(data?{body:JSON.stringify(data)}:{}),cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});
+ if(!response.ok){if(response.status===401||response.status===403||response.status===404)err("GitHub не предоставил доступ. Проверьте срок токена, репозиторий и Contents: Read and write.");if(response.status===409||response.status===422)err("Файл изменился у другого редактора. Обновите данные и повторите действие.");err("GitHub вернул HTTP "+response.status+".");}
+ return response.json();
+}
+async function openRemote(token){
+ const account=await request("/user",token);
+ if(!account.login)err("Не удалось проверить аккаунт GitHub.");
+ const meta=await request("/repos/"+repo,token);
+ if(meta.private!==false||meta.full_name.toLowerCase()!==repo.toLowerCase()||!meta.permissions?.push)err("У этого аккаунта нет права записи в репозиторий кадровой базы.");
+ const file=await request(filePath+"?ref=main",token);if(file.encoding!=="base64"||!file.sha)err("Не удалось получить staff.json.");
+ return {db:parseDatabase(utf8Decode(file.content)),sha:file.sha};
+}
+async function refresh(){
+ if(!session){
+ const response=await fetch("https://raw.githubusercontent.com/freesky4u/CGB-7-staff-public-test/main/staff.json?v="+Date.now(),{cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"});
+ if(!response.ok)err("Не удалось загрузить опубликованный состав (HTTP "+response.status+").");
+ const published=parseDatabase(await response.text());if(session)return;db=published;role="viewer";renderAll();return;
+ }
+ const x=await openRemote(session.token);db=x.db;session.sha=x.sha;renderAll();
+}
+async function mutate(action,payload){
+ if(busy)err("Дождитесь сохранения.");
+ if(role!=="editor")err("Откройте закрытую базу в кадровой вкладке.");
+ busy=true;try{
+  if(session){
+   const remote=await openRemote(session.token),next=remote.db;
+   if(remote.sha!==session.sha){db=next;session.sha=remote.sha;renderAll();err("Другой редактор обновил базу. Проверьте новые сведения и повторите действие.");}
+   apply(next,action,payload,role);next.revision++;
+   const data=JSON.stringify(next,null,2)+"\n";
+   parseDatabase(data);
+   const saved=await request(filePath,session.token,"PUT",{message:"Кадровая запись: "+action,content:utf8Encode(data),sha:remote.sha,branch:"main"});
+   if(!saved.content?.sha)err("GitHub не подтвердил сохранение. Обновите базу.");
+   db=next;session.sha=saved.content.sha;renderAll();status("Записано в GitHub.");
+  }else if(manual){
+   const next=JSON.parse(JSON.stringify(db));apply(next,action,payload,role);if(!dirty)next.revision++;
+   db=parseDatabase(JSON.stringify(next));dirty=true;renderAll();status("Локальный черновик. Чтобы изменения увидели редакторы, скопируйте JSON и опубликуйте в GitHub.",true);
+  }else err("Нет доступа.");
+ }finally{busy=false}
+}
+function el(tagName,txt,cls){const node=document.createElement(tagName);if(txt!==undefined)node.textContent=txt;if(cls)node.className=cls;return node;}
+function btn(txt,fn,primary=false){const b=el("button",txt,"btn "+(primary?"primary":"small"));b.type="button";b.addEventListener("click",fn);return b;}
+function format(t){if(!t)return "—";return new Intl.DateTimeFormat("ru-RU",{timeZone:"Europe/Moscow",dateStyle:"short",timeStyle:"short"}).format(new Date(t))+" МСК";}
+function rankName(r){return ranks[r]||"Не указана";}
+function period(s){if(s.cancelled_at)return "Снято "+format(s.cancelled_at);if(!isActive(s))return "Истекло "+format(s.expires_at);const ms=Date.parse(s.expires_at)-Date.now();return "Действует ещё "+Math.floor(Math.ceil(ms/3600000)/24)+" д. "+(Math.ceil(ms/3600000)%24)+" ч.";}
+function dialog(title){E("staffDialogTitle").textContent=title;E("staffDialogBody").replaceChildren();ds("");const d=E("staffDialog");if(!d.open)d.showModal();return E("staffDialogBody")}
+function close(){E("staffDialog").close()}
+function field(label,value,type="text"){const box=el("div",undefined,"field"),l=el("label",label),input=el("input");input.type=type;input.value=value||"";input.autocomplete="off";l.append(input);box.append(l);return [box,input]}
+function personForm(parent,p,onChange){const g=el("div",undefined,"staff-grid");const [a,n]=field("Имя и фамилия",p.name),[b,s]=field("Статик",p.stat),[c,t]=field("Discord-тег",p.tag?"<@"+tag(p.tag)+">":"");const d=el("div",undefined,"field"),l=el("label","Должность"),r=el("select");const blank=el("option","Выберите должность");blank.value="";r.append(blank);ranks.forEach((v,i)=>{const o=el("option",v);o.value=String(i);r.append(o)});r.value=rankOk(p.rank)?String(p.rank):"";l.append(r);d.append(l);g.append(a,b,c,d);parent.append(g);const get=()=>({name:n.value,stat:s.value,tag:t.value,rank:r.value});const set=p=>{n.value=p.name;s.value=p.stat;t.value="<@"+p.tag+">";r.value=String(p.rank);onChange?.()};for(const x of [n,s,t,r])x.addEventListener("input",()=>onChange?.());return {get,set}}
+function errorSummary(c){return [...c.missing.map(x=>"Не указано: "+x),...c.conflicts,...c.notes].join("\n")||"Данные совпадают с составом."}
+function checkWidgets(body,form,info,fill){const c=check(form.get(),db.employees);info.textContent=errorSummary(c);info.className="staff-summary "+(c.missing.length||c.conflicts.length?"staff-warn":"staff-good");fill.hidden=!c.match||(c.missing.length===0&&c.conflicts.length===0);return c}
+function personDialog(type,p={}){const body=dialog(type==="edit"?"Редактирование карточки":"Добавить нового сотрудника");let form;const info=el("div",undefined,"staff-summary"),fill=btn("Подставить данные из состава",()=>{const c=check(form.get(),db.employees);if(c.match)form.set(c.match)});const update=()=>{if(type==="hire")checkWidgets(body,form,info,fill)};form=personForm(body,p,update);if(type==="hire")body.append(info,fill);body.append(btn(type==="edit"?"Сохранить":"Отправить на утверждение",async()=>{try{await mutate(type==="edit"?"edit":"submit",{...person(form.get()),id:p.id,kind:"hire"});close();tab=type==="edit"?tab:"queue";renderAll()}catch(e){ds(e.message)}},true));update()}
+function disciplineDialog(type,id){const body=dialog(type==="warning"?"Выдать предупреждение":"Выдать выговор"),select=el("select");db.employees.filter(e=>!dismissed(e)).forEach(e=>{const o=el("option",e.name+" · "+e.stat);o.value=e.id;select.append(o)});if(id)select.value=id;const [box,reason]=field("Причина","");body.append(el("p","Срок действия: 7 суток с момента выдачи.","field-note"),select,box,btn("Выдать",async()=>{try{await mutate("sanction",{type,employee_id:select.value,reason:reason.value});close()}catch(e){ds(e.message)}},true))}
+function decision(q,statusValue){const body=dialog(statusValue==="approved"?"Утвердить заявку":"Отказать в заявке");body.append(el("p",q.name+" · "+rankName(q.rank)+" → "+rankName(q.target_rank)));if(q.kind==="promotion")body.append(el("p",promotionNote(db.employees.find(e=>e.id===q.employee_id)),promotedToday(db.employees.find(e=>e.id===q.employee_id))?"staff-warn":"field-note"));if(statusValue==="approved"&&q.when==="unknown")body.append(el("p","Дата предыдущего повышения неизвестна. Перед утверждением проверьте её в Discord.","staff-warn"));const block=q.kind==="promotion"?promotionBlock(db,db.employees.find(e=>e.id===q.employee_id)):"";if(statusValue==="approved"&&block){body.append(el("div",block,"staff-block"));return}const [b,reason]=field(statusValue==="approved"?"Комментарий (необязательно)":"Причина отказа","");body.append(b,btn(statusValue==="approved"?"Подтвердить повышение / приём":"Подтвердить отказ",async()=>{try{await mutate("decide",{id:q.id,status:statusValue,reason:reason.value});close()}catch(e){ds(e.message)}},true))}
+function employmentDialog(e,restore=false){const body=dialog(restore?"Восстановить сотрудника":"Уволить сотрудника");body.append(el("p",e.name+" · "+e.stat+" · "+rankName(e.rank)));body.append(el("p",restore?"Сотрудник вернётся в действующий состав на прежнюю должность. Взыскания сохраняются.":"Сотрудник будет перемещён в список уволенных. Ожидающие заявки будут отклонены, а история и взыскания сохранятся.","field-note"));body.append(btn(restore?"Восстановить":"Уволить",async()=>{try{await mutate(restore?"restore":"dismiss",{id:e.id});close();tab=restore?"":"dismissed";renderAll()}catch(e){ds(e.message)}},true))}
+function cell(tr,txt){let td=el("td",txt);tr.append(td);return td}
+function roster(panel){const head=el("div",undefined,"staff-bar"),input=el("input");input.placeholder="Поиск по имени, статику или должности";input.value=search;head.append(input);panel.append(head);const wrap=el("div",undefined,"staff-tablebox"),table=el("table",undefined,"staff-table"),thead=el("thead"),tr=el("tr");["Имя и фамилия","Статик","Должность","Последнее повышение","Пред.","Выг.","Статус",...(role==="editor"?["Действия"]:[])].forEach(x=>tr.append(el("th",x)));thead.append(tr);const tbody=el("tbody");table.append(thead,tbody);wrap.append(table);panel.append(wrap);const fill=()=>{tbody.replaceChildren();let rows=[...db.employees.filter(e=>!dismissed(e)).map(e=>({...e,pending:false})),...(role==="editor"?db.requests.filter(q=>q.status==="pending"&&!q.employee_id).map(q=>({...q,pending:true})):[])].filter(e=>[e.name,e.stat,rankName(e.rank)].join(" ").toLocaleLowerCase("ru").includes(search.toLocaleLowerCase("ru"))).sort((a,b)=>a.rank-b.rank||a.name.localeCompare(b.name,"ru"));for(const e of rows){const tr=el("tr");cell(tr,e.name);cell(tr,e.stat);cell(tr,rankName(e.rank));cell(tr,e.pending?"—":format(e.last_promotion_at));cell(tr,e.pending?"—":String(count(db,e.id,"warning")));const reprimands=count(db,e.id,"reprimand");const reprimandCell=cell(tr,e.pending?"—":String(reprimands));if(!e.pending&&reprimands){reprimandCell.className="staff-block-cell";reprimandCell.textContent=String(reprimands)+" ⛔";reprimandCell.title="Повышение запрещено до снятия выговора";}const st=cell(tr,e.pending?"Ожидает решения":reprimands?"Повышение запрещено":"В составе");if(!e.pending&&reprimands)st.className="staff-block-cell";if(role==="editor"){const actions=cell(tr,"");if(!e.pending){actions.append(btn("Изменить",()=>personDialog("edit",e)),btn("Пред.",()=>disciplineDialog("warning",e.id)),btn("Выг.",()=>disciplineDialog("reprimand",e.id)));const fire=btn("Уволить",()=>employmentDialog(e));fire.classList.add("staff-danger");actions.append(fire)}}tbody.append(tr)}if(!rows.length){let tr=el("tr"),td=cell(tr,"Нет сотрудников");td.colSpan=role==="editor"?8:7;tbody.append(tr)}};input.addEventListener("input",()=>{search=input.value;fill()});fill()}
+function dismissedList(panel){if(role!=="editor")return;const list=el("div",undefined,"staff-list");const entries=db.employees.filter(dismissed).sort((a,b)=>Date.parse(b.dismissed_at)-Date.parse(a.dismissed_at));for(const e of entries){const c=el("article",undefined,"staff-record");c.append(el("h3",e.name),el("p",e.stat+" · "+rankName(e.rank)),el("p","Уволен: "+format(e.dismissed_at)),el("p","Последнее повышение: "+format(e.last_promotion_at)),btn("Восстановить",()=>employmentDialog(e,true)));list.append(c)}if(!entries.length)list.append(el("div","Уволенных сотрудников нет","staff-empty"));panel.append(list)}
+function queue(panel,history=false){if(!history&&role!=="editor")return;const list=el("div",undefined,"staff-list");const entries=db.requests.filter(q=>history?q.status!=="pending":q.status==="pending");for(const q of entries){const card=el("article",undefined,"staff-record");card.append(el("h3",q.name+" · "+(q.kind==="hire"?"Приём":q.employee_id?"Повышение":"Новый сотрудник + повышение")),el("p",q.stat),el("p",rankName(q.rank)+(q.kind==="promotion"?" → "+rankName(q.target_rank):"")),el("p","Создана: "+format(q.created_at)+(q.when==="yes"?" · после 00:00":q.when==="unknown"&&q.kind==="promotion"?" · проверить дату повышения":"")));if(q.link&&linkOk(q.link)){const a=el("a","Открыть заявление в Discord");a.href=q.link;a.target="_blank";a.rel="noopener noreferrer";card.append(a)}if(!history&&q.employee_id){const emp=db.employees.find(e=>e.id===q.employee_id);card.append(el("p","Действующие взыскания: "+count(db,q.employee_id,"warning")+" пред. · "+count(db,q.employee_id,"reprimand")+" выг. · Последнее подтверждённое повышение: "+format(emp?.last_promotion_at)));}if(history)card.append(el("p",(q.status==="approved"?"Утверждено":"Отказано")+" · "+format(q.decision_at)+(q.decision_reason?" · "+q.decision_reason:"")));else if(role==="editor"){const a=el("div",undefined,"actions"),approve=btn("Утвердить",()=>decision(q,"approved"),true);const block=q.kind==="promotion"?promotionBlock(db,db.employees.find(e=>e.id===q.employee_id)):"";if(block){card.append(el("div",block,"staff-block"));approve.disabled=true}a.append(approve,btn("Отказать",()=>decision(q,"rejected")));card.append(a)}list.append(card)}if(!entries.length)list.append(el("div",history?"Решений пока нет":"Нет заявок в ожидании","staff-empty"));panel.append(list)}
+function sanctions(panel,type){if(role==="editor")panel.append(btn(type==="warning"?"＋ Выдать предупреждение":"＋ Выдать выговор",()=>disciplineDialog(type),true));const list=el("div",undefined,"staff-list");list.style.marginTop="12px";const rows=db.sanctions.filter(s=>s.type===type).sort((a,b)=>Number(isActive(b))-Number(isActive(a))||Date.parse(b.issued_at)-Date.parse(a.issued_at));for(const s of rows){const e=db.employees.find(e=>e.id===s.employee_id);const c=el("article",undefined,"staff-record");c.append(el("h3",e?.name||"Сотрудник"),el("p",s.reason),el("p","Выдано: "+format(s.issued_at)),el("p",period(s),isActive(s)?"staff-warn":"staff-good"));if(role==="editor"&&isActive(s))c.append(btn("Снять досрочно",async()=>{if(!confirm("Снять взыскание? Оно останется в истории."))return;try{await mutate("cancel_sanction",{id:s.id})}catch(e){status(e.message,true)}}));list.append(c)}if(!rows.length)list.append(el("div","Нет записей","staff-empty"));panel.append(list)}
+function renderAll(){
+ if(role!=="editor"&&["queue","dismissed"].includes(tab))tab="";
+ E("staffAccessBtn").textContent=session?"Выход СС":"Вход СС";
+ E("staffMode").textContent=session?"GitHub · редактор":role==="viewer"?"Только просмотр":"Загрузка";
+ E("staffModeNote").textContent=session?"Изменения сохраняются в GitHub.":"Просмотр открыт всем. Редактирование доступно после входа СС.";
+ E("staffContent").hidden=!role;E("staffAdd").hidden=role!=="editor";if(!role){E("staffPanel").hidden=true;return;}
+ const stats=E("staffStats");stats.replaceChildren();for(const [n,v] of [["В составе",db.employees.filter(e=>!dismissed(e)).length],...(role==="editor"?[["В ожидании",db.requests.filter(q=>q.status==="pending").length]]:[]),["Предупреждения",db.sanctions.filter(s=>s.type==="warning"&&isActive(s)).length],["Выговоры",db.sanctions.filter(s=>s.type==="reprimand"&&isActive(s)).length]]){const card=el("div",undefined,"staff-stat");card.append(el("strong",String(v)),el("small",n));stats.append(card)}
+ const rosterPanel=E("staffRoster");rosterPanel.replaceChildren();roster(rosterPanel);
+ document.querySelectorAll("[data-stab]").forEach(b=>{b.hidden=role!=="editor"&&["queue","dismissed"].includes(b.dataset.stab);b.setAttribute("aria-pressed",String(b.dataset.stab===tab));b.setAttribute("aria-expanded",String(b.dataset.stab===tab));});
+ const panel=E("staffPanel");panel.replaceChildren();panel.hidden=!tab;if(!tab)return;
+ const title=el("div",undefined,"section-title");title.append(el("h2",{queue:"Список ожидания",warning:"Предупреждения",reprimand:"Выговоры",history:"История решений",dismissed:"Уволенные сотрудники"}[tab]),btn("Закрыть",()=>{tab="";renderAll()}));panel.append(title);
+ if(tab==="queue"||tab==="history")queue(panel,tab==="history");else if(tab==="dismissed")dismissedList(panel);else sanctions(panel,tab);
+}
+window.staffRefreshForCheck=async()=>{await refresh();if(!role)err("Кадровая база недоступна. Обновите состав и повторите попытку.");};
+window.staffOpenApproval=async()=>{
+ const trigger=E("generateBtn");trigger.disabled=true;
+ try{await window.staffRefreshForCheck()}catch(e){clearOutput();E("status").className="status warn";E("status").textContent="ПОВЫШЕНИЕ НЕ ПРОВЕРЕНО: "+e.message;return}finally{trigger.disabled=false}
+ const body=dialog("Проверка данных перед запросом"),parsed=applicant;
+ let form;const info=el("div",undefined,"staff-summary"),prior=el("p",undefined,"staff-summary"),alert=el("div",undefined,"staff-block"),buttons=el("div",undefined,"actions");alert.setAttribute("role","alert");alert.hidden=true;
+ const fill=btn("Подставить данные из состава",()=>{const c=check(form.get(),db.employees);if(c.match)form.set(c.match)});
+ const update=()=>{const c=checkWidgets(body,form,info,fill),block=blockForCheck(db,c);prior.textContent=promotionNote(c.match);prior.className="staff-summary "+(!c.match?.last_promotion_at||promotedToday(c.match)?"staff-warn":"staff-good");alert.textContent=block;alert.hidden=!block;for(const b of buttons.querySelectorAll("button"))b.disabled=!!block;return block};
+ form=personForm(body,{...parsed,tag:parsed.discord},update);body.append(info,fill,prior,alert);body.append(el("p",role==="editor"?"Запрос будет скопирован, но должность изменится только после утверждения редактором.":"Сверьте сведения и скопируйте запрос; передайте его редактору в Discord. В очередь его добавит редактор.","field-note"));
+ const generate=async(inQueue=false)=>{try{
+  await window.staffRefreshForCheck();const p=person(form.get()),verification=check(p,db.employees),block=update();if(block){clearOutput();ds(block);return}
+  if(inQueue){const link=E("approvalLink").value.trim(),when=document.querySelector('input[name="promotedToday"]:checked').value;if(verification.missing.length||verification.conflicts.length)err(errorSummary(verification));if(!linkOk(link))err("Вставьте корректную ссылку на заявление Discord.");if(p.rank<=0)err("Для этой должности нет следующей ступени.");await mutate("submit",{...p,kind:"promotion",link,when});}
+  applicant={...applicant,name:p.name,stat:p.stat,discord:p.tag?"<@"+p.tag+">":"",rank:p.rank};render();lastWarnings.push(...verification.conflicts,promotionNote(verification.match));close();await copyReport(true);E("status").textContent+=inQueue?" Заявка записана в GitHub.":role==="editor"?" В кадровую очередь не добавлено.":" Передайте запрос редактору в Discord.";
+ }catch(e){ds(e.message);update()}};
+ if(role==="editor")buttons.append(btn("Сформировать и в очередь",()=>generate(true),true));buttons.append(btn(role==="editor"?"Только черновик (без очереди)":"Сформировать запрос",()=>generate(false),role!=="editor"));body.append(buttons);update();
+};
+window.staffEmployeeWarnings=(data,currentRank)=>{
+ window.staffEmployeeBlocked="";if(!role)return ["Кадровая сверка недоступна: обновите состав"];
+ const parts=normalize(data.fio).split(" "),p={name:parts.length>=2?parts[1]+" "+parts[0]:"",stat:data.stat,tag:data.tag,rank:ranks.indexOf(currentRank)},c=check(p,db.employees);
+ const msg=[...c.missing.map(x=>"Кадры: не указано "+x),...c.conflicts,...c.notes.map(x=>x.replace("Будет создана заявка на добавление.","При запросе повышения будет создана заявка."))];
+ const block=blockForCheck(db,c);window.staffEmployeeBlocked=block;if(block)msg.unshift(block);const box=E("staffEmployeeCheck");box.hidden=false;box.replaceChildren(el("p",msg.join(" · ")||"Кадровая сверка: данные совпадают.",msg.length?"staff-warn":"staff-good"));if(block)box.prepend(el("div",block,"staff-block"));
+ if(c.match&&c.missing.length+ c.conflicts.length>0){
+ box.append(btn("Подставить статик, тег и должность из состава",()=>{E("myStatic").value=c.match.stat;E("myDiscord").value="<@"+c.match.tag+">";for(const id of ["myStatic","myDiscord"])E(id).dispatchEvent(new Event("input",{bubbles:true}));const o=[...E("employeeRank").options].find(o=>o.textContent===ranks[c.match.rank]);if(o){E("employeeRank").value=o.value;E("employeeRank").dispatchEvent(new Event("change",{bubbles:true}))}box.textContent="Данные подставлены. Проверьте ФИО вручную и сформируйте отчёт заново."}));
+ }
+ return msg;
+};
+E("staffDialogClose").addEventListener("click",close);
+document.querySelectorAll("[data-stab]").forEach(b=>b.addEventListener("click",()=>{if(role!=="editor"&&["queue","dismissed"].includes(b.dataset.stab))return;tab=tab===b.dataset.stab?"":b.dataset.stab;renderAll();if(tab)E("staffPanel").scrollIntoView({block:"nearest",behavior:"smooth"})}));
+E("staffRefresh").addEventListener("click",()=>refresh().then(()=>status("Данные обновлены из GitHub.")).catch(e=>status(e.message,true)));
+const login=E("staffLogin"),loginStatus=E("staffLoginStatus");
+function closeLogin(){login.close();E("staffToken").value="";loginStatus.textContent="";}
+E("staffAccessBtn").addEventListener("click",()=>{if(busy)return;if(session){session=null;role="viewer";manual=false;dirty=false;renderAll();status("Режим просмотра.");refresh().catch(e=>status(e.message,true));return;}loginStatus.textContent="";login.showModal();E("staffToken").focus();});
+E("staffLoginClose").addEventListener("click",closeLogin);
+login.addEventListener("close",()=>{E("staffToken").value="";loginStatus.textContent=""});
+E("staffAdd").addEventListener("click",()=>personDialog("hire"));
+E("staffToken").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();E("staffSignIn").click()}});
+E("staffSignIn").addEventListener("click",async()=>{
+ if(busy)return;const token=E("staffToken").value.trim();if(!token){loginStatus.textContent="Введите токен GitHub.";loginStatus.className="status warn";return;}
+ busy=true;E("staffSignIn").disabled=true;E("staffToken").value="";loginStatus.textContent="Проверяем доступ…";loginStatus.className="status";
+ try{const x=await openRemote(token);session={token,sha:x.sha};db=x.db;role="editor";manual=false;dirty=false;renderAll();status("Подключено. Права редактора подтверждены GitHub.");closeLogin();}
+ catch(e){session=null;renderAll();loginStatus.textContent=e.message;loginStatus.className="status warn"}finally{busy=false;E("staffSignIn").disabled=false}
+});
+window.addEventListener("hashchange",()=>{if(location.hash==="#staff"&&!session)refresh().catch(e=>status(e.message,true));});
+setInterval(()=>{if(location.hash==="#staff"&&role)renderAll()},60000);
+renderAll();refresh().then(()=>status("Данные загружены из GitHub.")).catch(e=>status(e.message,true));
+})();
