@@ -343,7 +343,7 @@ function renderAll(){
 window.staffRefreshForCheck=async()=>{await refresh();if(!role)err("Кадровая база недоступна. Обновите состав и повторите попытку.");};
 const QUEUE_URL="https://cgb-7-queue-test.idrozd1999.workers.dev/submit";
 async function submitGuest(p,link,when){
- const opts={method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...p,link,when}),credentials:"omit",redirect:"error",referrerPolicy:"no-referrer",cache:"no-store"};let response=await fetch(QUEUE_URL+"-v10",opts);if(response.status===404)response=await fetch(QUEUE_URL,opts);
+ const opts={method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...p,link,when}),credentials:"omit",redirect:"error",referrerPolicy:"no-referrer",cache:"no-store"};let response;try{response=await fetch(QUEUE_URL+"-v10",opts)}catch(_){response=await fetch(QUEUE_URL,opts)}if(response.status===404)response=await fetch(QUEUE_URL,opts);
  let x;try{x=await response.json()}catch(_){err("Приёмщик не подтвердил запись заявки. Повторите позже.")}
  if(!response.ok||!x.ok||!x.id)err(typeof x.error==="string"?x.error:"Приёмщик не подтвердил запись заявки.");
  return x;
